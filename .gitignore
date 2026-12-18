@@ -1,0 +1,6 @@
+gerado/
+obj_teste/
+build/
+*.o
+build.log
+build_cmake.log

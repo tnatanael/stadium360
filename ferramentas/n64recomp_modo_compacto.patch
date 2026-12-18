@@ -1,0 +1,190 @@
+diff --git a/ares-bridge/third_party/ares b/ares-bridge/third_party/ares
+index ef10a9a..99a40a4 160000
+--- a/ares-bridge/third_party/ares
++++ b/ares-bridge/third_party/ares
+@@ -1 +1 @@
+-Subproject commit ef10a9a3121e2cb02014cc796b4d06b2ec5f90fe
++Subproject commit 99a40a48677075c4b6b120ef69c656fe48fbed98-dirty
+diff --git a/include/recompiler/generator.h b/include/recompiler/generator.h
+index fc92e85..1620d8e 100644
+--- a/include/recompiler/generator.h
++++ b/include/recompiler/generator.h
+@@ -79,7 +79,7 @@ namespace N64Recomp {
+     // Concrete backend that writes C source to an output stream.
+     class CGenerator final : Generator {
+     public:
+-        CGenerator(std::ostream& output_file) : output_file(output_file) {};
++        CGenerator(std::ostream& output_file);
+         void process_binary_op(const BinaryOp& op, const InstructionContext& ctx) const final;
+         void process_unary_op(const UnaryOp& op, const InstructionContext& ctx) const final;
+         void process_store_op(const StoreOp& op, const InstructionContext& ctx) const final;
+@@ -117,7 +117,14 @@ namespace N64Recomp {
+         void get_binary_expr_string(BinaryOpType type, const BinaryOperands& operands, const InstructionContext& ctx, const std::string& output, std::string& expr_string) const;
+         void get_notation(BinaryOpType op_type, std::string& func_string, std::string& infix_string) const;
+         void emit_tailcall_handling(const std::set<uint32_t>& local_labels, uint32_t return_vram) const;
++        void emit_call_prologue_c() const;
++        void emit_call_epilogue_c() const;
+         std::ostream& output_file;
++        // Modo compacto (N64RECOMP_COMPACT_TAILCALLS=1, para o Xbox 360): a tabela de tail calls locais sai UMA vez,
++        // no fim da função, em vez de repetida depois de cada chamada (crescia com chamadas x rótulos).
++        bool compact_tailcalls = false;
++        mutable std::set<uint32_t> fn_local_labels;
++        mutable uint32_t fn_call_sites = 0;
+     };
+ }
+ 
+diff --git a/src/cgenerator.cpp b/src/cgenerator.cpp
+index b5d1287..31be7fd 100644
+--- a/src/cgenerator.cpp
++++ b/src/cgenerator.cpp
+@@ -1,4 +1,5 @@
+ #include <array>
++#include <cstdlib>
+ #include <cassert>
+ #include <fstream>
+ #include <stdexcept>
+@@ -225,6 +226,28 @@ namespace {
+     }
+ }
+ 
++N64Recomp::CGenerator::CGenerator(std::ostream& output_file) : output_file(output_file) {
++    const char* env = std::getenv("N64RECOMP_COMPACT_TAILCALLS");
++    compact_tailcalls = env != nullptr && env[0] == '1';
++}
++
++void N64Recomp::CGenerator::emit_call_prologue_c() const {
++    if (!compact_tailcalls) {
++        emit_call_prologue(output_file);
++        return;
++    }
++    // As variáveis são da função (declaradas em emit_function_start): a tabela do fim da função as usa.
++    fmt::print(output_file, "{{\n");
++    fmt::print(output_file, "    recomp_call_sp = ctx->r29;\n");
++    fmt::print(output_file, "    recomp_prev_host_return = ctx->host_return_target;\n");
++    fmt::print(output_file, "    recomp_call_host_return = (uint32_t)ctx->r31;\n");
++    fmt::print(output_file, "    ctx->host_return_target = recomp_call_host_return;\n");
++}
++
++void N64Recomp::CGenerator::emit_call_epilogue_c() const {
++    emit_call_epilogue(output_file);
++}
++
+ void N64Recomp::CGenerator::get_operand_string(Operand operand, UnaryOpType operation, const InstructionContext& context, std::string& operand_string) const {
+     // First resolve the operand to its C lvalue/expression...
+     switch (operand) {
+@@ -388,9 +411,49 @@ void N64Recomp::CGenerator::emit_function_start(const std::string& function_name
+         "    uint64_t hi = 0, lo = 0, result = 0;\n"
+         "    int c1cs = 0;\n", // cop1 conditional signal
+         function_name);
++    if (compact_tailcalls) {
++        fn_local_labels.clear();
++        fn_call_sites = 0;
++        fmt::print(output_file,
++            "    gpr recomp_call_sp = 0;\n"
++            "    uint32_t recomp_prev_host_return = 0, recomp_call_host_return = 0;\n"
++            "    uint32_t recomp_lt_site = 0, recomp_lt_target = 0;\n"
++            "    (void)recomp_call_sp; (void)recomp_prev_host_return; (void)recomp_call_host_return;\n"
++            "    (void)recomp_lt_site; (void)recomp_lt_target;\n");
++    }
+ }
+ 
+ void N64Recomp::CGenerator::emit_function_end() const {
++    if (compact_tailcalls && !fn_local_labels.empty()) {
++        // Cair no fim da função é retornar; a tabela só se alcança por goto.
++        fmt::print(output_file, "    return;\n");
++        fmt::print(output_file, "recomp_local_check:\n");
++        fmt::print(output_file, "    recomp_lt_target = (uint32_t)ctx->tailcall_target;\n");
++        fmt::print(output_file, "    switch (recomp_lt_target) {{\n");
++        for (uint32_t label_vram : fn_local_labels) {
++            fmt::print(output_file, "    case 0x{:08X}u:\n", label_vram);
++        }
++        fmt::print(output_file, "        recomp_cf_note(\"call-local-tailcall\", (uint32_t)recomp_call_sp, recomp_prev_host_return, recomp_call_host_return, ctx);\n");
++        fmt::print(output_file, "        ctx->tailcall_pending = 0;\n");
++        fmt::print(output_file, "        ctx->tailcall_target = 0;\n");
++        fmt::print(output_file, "        ctx->tailcall_func = 0;\n");
++        fmt::print(output_file, "        ctx->host_return_target = recomp_prev_host_return;\n");
++        fmt::print(output_file, "        if (ctx->r29 != recomp_call_sp) {{ recomp_cf_note(\"call-sp-mismatch\", (uint32_t)recomp_call_sp, recomp_prev_host_return, recomp_call_host_return, ctx); return; }}\n");
++        fmt::print(output_file, "        switch (recomp_lt_target) {{\n");
++        for (uint32_t label_vram : fn_local_labels) {
++            fmt::print(output_file, "        case 0x{:08X}u: goto L_{:08X};\n", label_vram, label_vram);
++        }
++        fmt::print(output_file, "        default: return;\n");
++        fmt::print(output_file, "        }}\n");
++        fmt::print(output_file, "    default: break;\n");
++        fmt::print(output_file, "    }}\n");
++        fmt::print(output_file, "    switch (recomp_lt_site) {{\n");
++        for (uint32_t site = 0; site < fn_call_sites; site++) {
++            fmt::print(output_file, "    case {}u: goto recomp_lt_back_{};\n", site, site);
++        }
++        fmt::print(output_file, "    default: return;\n");
++        fmt::print(output_file, "    }}\n");
++    }
+     fmt::print(output_file, ";}}\n");
+ }
+ 
+@@ -407,7 +470,13 @@ void N64Recomp::CGenerator::emit_tailcall_handling(const std::set<uint32_t>& loc
+         fmt::print(output_file, "            goto L_{:08X};\n", return_vram);
+         fmt::print(output_file, "        }}\n");
+     }
+-    if (!local_labels.empty()) {
++    if (!local_labels.empty() && compact_tailcalls) {
++        fn_local_labels.insert(local_labels.begin(), local_labels.end());
++        uint32_t site = fn_call_sites++;
++        fmt::print(output_file, "        if (ctx->tailcall_target != 0) {{ recomp_lt_site = {}u; goto recomp_local_check; }}\n", site);
++        fmt::print(output_file, "recomp_lt_back_{}:\n", site);
++    }
++    else if (!local_labels.empty()) {
+         fmt::print(output_file, "        if (ctx->tailcall_target != 0) {{\n");
+         fmt::print(output_file, "            switch ((uint32_t)ctx->tailcall_target) {{\n");
+         for (uint32_t label_vram : local_labels) {
+@@ -447,40 +516,40 @@ void N64Recomp::CGenerator::emit_tailcall_handling(const std::set<uint32_t>& loc
+ }
+ 
+ void N64Recomp::CGenerator::emit_function_call_lookup(uint32_t addr, const std::set<uint32_t>& local_labels, uint32_t return_vram) const {
+-    emit_call_prologue(output_file);
++    emit_call_prologue_c();
+     fmt::print(output_file, "    LOOKUP_FUNC(0x{:08X})(rdram, ctx);\n", addr);
+     emit_tailcall_handling(local_labels, return_vram);
+-    emit_call_epilogue(output_file);
++    emit_call_epilogue_c();
+ }
+ 
+ void N64Recomp::CGenerator::emit_function_call_by_register(int reg, const std::set<uint32_t>& local_labels, uint32_t return_vram) const {
+-    emit_call_prologue(output_file);
++    emit_call_prologue_c();
+     fmt::print(output_file, "    LOOKUP_FUNC({})(rdram, ctx);\n", gpr_to_string(reg));
+     emit_tailcall_handling(local_labels, return_vram);
+-    emit_call_epilogue(output_file);
++    emit_call_epilogue_c();
+ }
+ 
+ void N64Recomp::CGenerator::emit_function_call_reference_symbol(const Context& context, uint16_t section_index, size_t symbol_index, uint32_t target_section_offset, const std::set<uint32_t>& local_labels, uint32_t return_vram) const {
+     (void)target_section_offset;
+     const N64Recomp::ReferenceSymbol& sym = context.get_reference_symbol(section_index, symbol_index);
+-    emit_call_prologue(output_file);
++    emit_call_prologue_c();
+     fmt::print(output_file, "    {}(rdram, ctx);\n", sym.name);
+     emit_tailcall_handling(local_labels, return_vram);
+-    emit_call_epilogue(output_file);
++    emit_call_epilogue_c();
+ }
+ 
+ void N64Recomp::CGenerator::emit_function_call(const Context& context, size_t function_index, const std::set<uint32_t>& local_labels, uint32_t return_vram) const {
+-    emit_call_prologue(output_file);
++    emit_call_prologue_c();
+     fmt::print(output_file, "    {}(rdram, ctx);\n", context.functions[function_index].name);
+     emit_tailcall_handling(local_labels, return_vram);
+-    emit_call_epilogue(output_file);
++    emit_call_epilogue_c();
+ }
+ 
+ void N64Recomp::CGenerator::emit_named_function_call(const std::string& function_name, const std::set<uint32_t>& local_labels, uint32_t return_vram) const {
+-    emit_call_prologue(output_file);
++    emit_call_prologue_c();
+     fmt::print(output_file, "    {}(rdram, ctx);\n", function_name);
+     emit_tailcall_handling(local_labels, return_vram);
+-    emit_call_epilogue(output_file);
++    emit_call_epilogue_c();
+ }
+ 
+ void N64Recomp::CGenerator::emit_goto(const std::string& target) const {
