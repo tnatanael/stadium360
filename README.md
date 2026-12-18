@@ -1,5 +1,7 @@
 # stadium360 — Pokémon Stadium nativo no Xbox 360
 
+<p align="center"><img src="imagens/capa.jpg" alt="Capa do stadium360: Pokémon Stadium nativo no Xbox 360" width="380"></p>
+
 Port **nativo** do Pokémon Stadium (Nintendo 64, US v1.0) para o Xbox 360 desbloqueado (RGH/JTAG), feito com o
 [xsdk](https://github.com/xenosworks/xsdk). Não é emulador: o código do jogo é convertido para C pelo N64Recomp,
 compilado para o PowerPC do 360 e roda sobre a runtime do
@@ -66,6 +68,11 @@ Numa pasta do HD (por exemplo `Hdd1:\Games\Pokemon Stadium`), coloque:
 
 Abra o `stadium360.xex` pelo Aurora. O log fica em `stadium360.log` na mesma pasta.
 
+### Capa para o Aurora
+
+`imagens/capa_aurora.jpg` é a capa inteira no formato do Aurora (900x600: verso, lombada e frente). O TitleID do
+`stadium360.xex` é `50534D33`.
+
 ### Arquivos de opção (vazios ou com parâmetros, na pasta do jogo)
 
 | Arquivo | Efeito |
@@ -101,13 +108,14 @@ Os textos **não** estão neste repositório (são texto do jogo e trabalho dele
 - **xenosworks** — xsdk, SDL-xenon, glslang-xenon e libultraship-xenon (o Fast3D com o backend `gfx_xsdk`).
 - **libultraship / Harbour Masters** — o Fast3D.
 - **Nintendo BR Traduções** — a tradução PT-BR (não incluída).
-- Port para o Xbox 360: **MARRA_X**.
+- Port para o Xbox 360 e capa: **MARRA_X**.
 
 ## Licença
 
 GPL-3.0 (veja `LICENSE`), como o PokemonStadiumRecomp do qual deriva. Componentes de terceiros mantêm as próprias
 licenças (`runtime/thirdparty/*`, `render/terceiros/prism`). Pokémon e Nintendo 64 são marcas dos seus donos. Este
-projeto não tem fins lucrativos e não distribui ROM, código nem arte do jogo.
+projeto não tem fins lucrativos e não distribui ROM nem código do jogo; a capa em `imagens/` é montada com telas do
+próprio port.
 
 ---
 
